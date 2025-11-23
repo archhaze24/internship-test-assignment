@@ -42,8 +42,9 @@ func main() {
 	teamService := service.NewTeamService(repo)
 	userService := service.NewUserService(repo)
 	prService := service.NewPullRequestService(repo)
+	statsService := service.NewStatsService(repo)
 
-	h := handler.New(teamService, userService, prService, repo, logger)
+	h := handler.New(teamService, userService, prService, statsService, repo, logger)
 
 	r := chi.NewRouter()
 	r.Use(chimw.RequestID)
@@ -60,12 +61,14 @@ func main() {
 	r.Route("/users", func(r chi.Router) {
 		r.Post("/setIsActive", h.SetUserActive)
 		r.Get("/getReview", h.GetUserReviews)
+		r.Post("/deactivateTeam", h.DeactivateTeamMembers)
 	})
 	r.Route("/pullRequest", func(r chi.Router) {
 		r.Post("/create", h.CreatePullRequest)
 		r.Post("/merge", h.MergePullRequest)
 		r.Post("/reassign", h.ReassignReviewer)
 	})
+	r.Get("/stats", h.GetStats)
 
 	srv := &http.Server{
 		Addr:    cfg.GetServerAddr(),

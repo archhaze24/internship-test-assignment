@@ -15,6 +15,7 @@ type Handler struct {
 	teamService        *service.TeamService
 	userService        *service.UserService
 	pullRequestService *service.PullRequestService
+	statsService       *service.StatsService
 	repo               repository.DBHealthChecker
 	logger             *slog.Logger
 }
@@ -23,6 +24,7 @@ func New(
 	teamService *service.TeamService,
 	userService *service.UserService,
 	pullRequestService *service.PullRequestService,
+	statsService *service.StatsService,
 	repo repository.DBHealthChecker,
 	logger *slog.Logger,
 ) *Handler {
@@ -30,6 +32,7 @@ func New(
 		teamService:        teamService,
 		userService:        userService,
 		pullRequestService: pullRequestService,
+		statsService:       statsService,
 		repo:               repo,
 		logger:             logger,
 	}

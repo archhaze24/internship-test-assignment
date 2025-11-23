@@ -62,3 +62,20 @@ type ErrorResponse struct {
 		Message string    `json:"message"`
 	} `json:"error"`
 }
+
+type UserStats struct {
+	UserID   string `json:"user_id"`
+	Username string `json:"username"`
+	Count    int    `json:"count"`
+}
+
+type PRStats struct {
+	PullRequestID   string `json:"pull_request_id"`
+	PullRequestName string `json:"pull_request_name"`
+	Count           int    `json:"count"`
+}
+
+type StatsResponse struct {
+	UsersStats []UserStats `json:"users_stats"`
+	PRStats    []PRStats   `json:"pr_stats"`
+}

@@ -443,3 +443,208 @@ func (r *Repository) ReassignReviewer(prID, oldReviewerID, newReviewerID string)
 
 	return nil
 }
+
+func (r *Repository) GetUserStats() ([]domain.UserStats, error) {
+	rows, err := r.db.Query(`
+		SELECT u.user_id, u.username, COUNT(prr.reviewer_id) as count
+		FROM users u
+		LEFT JOIN pr_reviewers prr ON u.user_id = prr.reviewer_id
+		GROUP BY u.user_id, u.username
+		ORDER BY count DESC, u.user_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user stats: %w", err)
+	}
+	defer rows.Close()
+
+	var stats []domain.UserStats
+	for rows.Next() {
+		var stat domain.UserStats
+		if err := rows.Scan(&stat.UserID, &stat.Username, &stat.Count); err != nil {
+			return nil, fmt.Errorf("failed to scan user stat: %w", err)
+		}
+		stats = append(stats, stat)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating user stats: %w", err)
+	}
+
+	return stats, nil
+}
+
+func (r *Repository) GetPRStats() ([]domain.PRStats, error) {
+	rows, err := r.db.Query(`
+		SELECT pr.pull_request_id, pr.pull_request_name, COUNT(prr.reviewer_id) as count
+		FROM pull_requests pr
+		LEFT JOIN pr_reviewers prr ON pr.pull_request_id = prr.pull_request_id
+		GROUP BY pr.pull_request_id, pr.pull_request_name
+		ORDER BY count DESC, pr.pull_request_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get PR stats: %w", err)
+	}
+	defer rows.Close()
+
+	var stats []domain.PRStats
+	for rows.Next() {
+		var stat domain.PRStats
+		if err := rows.Scan(&stat.PullRequestID, &stat.PullRequestName, &stat.Count); err != nil {
+			return nil, fmt.Errorf("failed to scan PR stat: %w", err)
+		}
+		stats = append(stats, stat)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating PR stats: %w", err)
+	}
+
+	return stats, nil
+}
+
+func (r *Repository) GetOpenPRsWithReviewersFromTeam(teamName string) ([]*domain.PullRequest, error) {
+	rows, err := r.db.Query(`
+		SELECT DISTINCT pr.pull_request_id, pr.pull_request_name, pr.author_id, pr.status, pr.created_at, pr.merged_at
+		FROM pull_requests pr
+		INNER JOIN pr_reviewers prr ON pr.pull_request_id = prr.pull_request_id
+		INNER JOIN users u ON prr.reviewer_id = u.user_id
+		WHERE pr.status = 'OPEN' AND u.team_name = $1
+		ORDER BY pr.pull_request_id
+	`, teamName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get open PRs with reviewers from team: %w", err)
+	}
+	defer rows.Close()
+
+	prMap := make(map[string]*domain.PullRequest)
+	for rows.Next() {
+		var pr domain.PullRequest
+		var createdAt, mergedAt sql.NullTime
+		if err := rows.Scan(&pr.PullRequestID, &pr.PullRequestName, &pr.AuthorID, &pr.Status, &createdAt, &mergedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan PR: %w", err)
+		}
+		if createdAt.Valid {
+			pr.CreatedAt = &createdAt.Time
+		}
+		if mergedAt.Valid {
+			pr.MergedAt = &mergedAt.Time
+		}
+		pr.AssignedReviewers = []string{}
+		prMap[pr.PullRequestID] = &pr
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating PRs: %w", err)
+	}
+
+	if len(prMap) > 0 {
+		prIDs := make([]string, 0, len(prMap))
+		for prID := range prMap {
+			prIDs = append(prIDs, prID)
+		}
+
+		placeholders := ""
+		args := make([]interface{}, len(prIDs))
+		for i, prID := range prIDs {
+			if i > 0 {
+				placeholders += ","
+			}
+			placeholders += fmt.Sprintf("$%d", i+1)
+			args[i] = prID
+		}
+
+		reviewerRows, err := r.db.Query(fmt.Sprintf(`
+			SELECT prr.pull_request_id, prr.reviewer_id
+			FROM pr_reviewers prr
+			WHERE prr.pull_request_id IN (%s)
+			ORDER BY prr.pull_request_id, prr.reviewer_id
+		`, placeholders), args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get reviewers: %w", err)
+		}
+		defer reviewerRows.Close()
+
+		for reviewerRows.Next() {
+			var prID, reviewerID string
+			if err := reviewerRows.Scan(&prID, &reviewerID); err != nil {
+				return nil, fmt.Errorf("failed to scan reviewer: %w", err)
+			}
+			if pr, exists := prMap[prID]; exists {
+				pr.AssignedReviewers = append(pr.AssignedReviewers, reviewerID)
+			}
+		}
+
+		if err := reviewerRows.Err(); err != nil {
+			return nil, fmt.Errorf("error iterating reviewers: %w", err)
+		}
+	}
+
+	result := make([]*domain.PullRequest, 0, len(prMap))
+	for _, pr := range prMap {
+		result = append(result, pr)
+	}
+
+	return result, nil
+}
+
+func (r *Repository) DeactivateTeamMembers(teamName string) (int64, error) {
+	result, err := r.db.Exec(`
+		UPDATE users
+		SET is_active = false, updated_at = CURRENT_TIMESTAMP
+		WHERE team_name = $1 AND is_active = true
+	`, teamName)
+	if err != nil {
+		return 0, fmt.Errorf("failed to deactivate team members: %w", err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	return rowsAffected, nil
+}
+
+func (r *Repository) BulkReassignReviewers(prID string, oldReviewerIDs []string, newReviewerID string) (int64, error) {
+	if len(oldReviewerIDs) == 0 {
+		return 0, nil
+	}
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	placeholders := ""
+	args := make([]interface{}, len(oldReviewerIDs)+2)
+	args[0] = newReviewerID
+	args[1] = prID
+	for i, oldID := range oldReviewerIDs {
+		if i > 0 {
+			placeholders += ","
+		}
+		placeholders += fmt.Sprintf("$%d", i+3)
+		args[i+2] = oldID
+	}
+
+	query := fmt.Sprintf(`
+		UPDATE pr_reviewers
+		SET reviewer_id = $1
+		WHERE pull_request_id = $2 AND reviewer_id IN (%s)
+	`, placeholders)
+
+	result, err := tx.Exec(query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("failed to bulk reassign reviewers: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("failed to commit transaction: %w", err)
+	}
+
+	return rowsAffected, nil
+}

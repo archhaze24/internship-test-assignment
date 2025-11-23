@@ -53,3 +53,32 @@ func (h *Handler) GetUserReviews(w http.ResponseWriter, r *http.Request) {
 		"pull_requests": prs,
 	})
 }
+
+type DeactivateTeamRequest struct {
+	TeamName string `json:"team_name"`
+}
+
+func (h *Handler) DeactivateTeamMembers(w http.ResponseWriter, r *http.Request) {
+	var req DeactivateTeamRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.writeError(w, http.StatusBadRequest, domain.ErrorNotFound, "invalid request body")
+		return
+	}
+
+	if req.TeamName == "" {
+		h.writeError(w, http.StatusBadRequest, domain.ErrorNotFound, "missing team_name")
+		return
+	}
+
+	deactivatedCount, reassignedCount, err := h.userService.DeactivateTeamMembersWithReassignment(req.TeamName)
+	if err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+
+	h.writeJSON(w, http.StatusOK, map[string]interface{}{
+		"team_name":         req.TeamName,
+		"deactivated_count": deactivatedCount,
+		"reassigned_count":  reassignedCount,
+	})
+}
